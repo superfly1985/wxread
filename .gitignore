@@ -1,3 +1,5 @@
 /target
 *.jsonl
 *.log
+
+wxread.exe.sha256

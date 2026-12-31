@@ -12,6 +12,8 @@
 
 从 GitHub Releases 下载：<https://github.com/superfly1985/wxread/releases/latest>
 
+发布页（产品介绍）：<https://meta-qa.cn/product/wxread.html>
+
 Windows 10/11 x64，微信 4.x 桌面版（实测 4.2.2.13）。
 
 ## 快速开始

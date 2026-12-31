@@ -1,0 +1,85 @@
+微信读取工具（wxread）· 说明
+
+【现在到哪一步】
+M4 完成（全部里程碑）：取密钥 → 解密（含 WAL 合并）→ 列会话 → 按会话导出 → 常驻监听新消息（watch）。
+带版本保护：检测运行中的微信版本（本机 4.2.2.13 已实测）；非 4.x 直接报错，未实测的 4.x 给提示；
+读数据前校验表结构，缺表缺列明确报错不输出错数据。
+
+【怎么编译】
+在本目录运行：
+  cargo build --release
+生成：target\release\wxread.exe
+
+【现在能用的命令】
+  wxread accounts                 列出本机微信账号与数据目录
+  wxread doctor [--account ...]   环境体检：数据目录 / 账号 / 微信进程与版本 / 密钥状态 / 结构校验 / 会话数
+  wxread key status               看密钥缓存：有效 / 过期 / 缺密钥
+  wxread key sync                 从运行中的微信进程取密钥（只读扫描内存，约 1-2 分钟）
+  wxread db list                  列出某账号的数据库及密钥状态
+  wxread db schema <库路径>        解密指定库并列出表名（如 contact/contact.db）
+  wxread sessions [--json]        会话列表（群 / 单聊，按最后消息时间倒序）
+  wxread export --chats "群A,人名" [--since 2026-12-01] [--until ...] --out out.jsonl
+                                  按会话 + 时间范围导出消息为 JSONL
+  wxread watch  --chats "群A,人名" --out live.jsonl [--interval-ms 1000]
+                                  常驻监听：指定会话一来新消息就追加写进 live.jsonl，并打印到屏幕
+  wxread --account <账号> mcp      启动 MCP stdio 服务（给 AI agent 当工具用，见下）
+
+【全局参数】
+  --account <账号目录名>   指定账号（如 <账号>；只有 1 个账号时可不填）
+  --data-dir <路径>        指定微信数据目录（默认 %USERPROFILE%\Documents\xwechat_files）
+
+【export 用法示例】
+  wxread export --account <账号> --chats "测试群B,联系人A" \
+      --since 2026-12-30 --out D:\out.jsonl
+  - --chats 写会话名（备注/昵称/群名/用户名都可以）；重名会报错让你写完整用户名
+  - --since / --until 支持 2026-12-01 或 2026-12-01 12:00:00 或秒级时间戳；可不填
+  - 输出：一行一条消息 JSON，字段：
+      id, local_id, chat_id, chat_name, is_group, sender_id, sender_name,
+      time, time_text, type, text
+    type：text/image/voice/video/emoji/location/card/call/file/quote/link/
+          miniprogram/transfer/forward/poke/app/system/other
+    text：正文；非文本给摘要（[图片]、[表情]、文件/链接/引用→标题、系统消息→提示语）
+
+【watch 用法示例】
+  wxread watch --account <账号> --chats "测试群B,联系人A" \
+      --out D:\live.jsonl
+  - 开始后先打印每个会话当前最新的时间：首次监听只收「这之后」的新消息，不重放历史
+    （历史消息用 export 导；要补一段可先用 export --since ... 导到同一个文件之前，或改游标）
+  - 每来一条新消息：往 live.jsonl 追加一行 JSON（同 export 的字段格式），并在屏幕打一行
+      [2026-12-31 13:10:02] 群名 / 发言人: 正文摘要
+  - 游标存在 <out>.state.json（如 D:\live.jsonl.state.json）：Ctrl+C 退出 / 重启后从上次位置继续，
+    不重复、不漏；删掉这个文件等于重新从当前最新开始
+  - --interval-ms 轮询间隔，默认 1000 毫秒（最小 100）
+  - 读到新消息靠 WAL 合并：微信新消息先写 -wal，watch 会把它合并进来，不等主库落盘
+
+【MCP（给 agent 用）】
+  wxread --account <账号> mcp   ← 这是给 MCP 客户端启动用的，不是给人敲的命令
+  协议：MCP stdio，每行一条 JSON-RPC 2.0 消息；提供 4 个工具（都只读）：
+    list_sessions     列会话（参数 query / group_only / limit）
+    read_messages     按会话+时间读历史（参数 chats 必填 / since / until / limit）
+    get_new_messages  增量：首次只建基线，之后返回新增（参数 chats / reset；游标存
+                      %APPDATA%\wxread\agent\cursors.json）
+    search_messages   在指定会话按关键字搜（参数 chats / query 必填 / sender / since / until / limit）
+  ZCode 注册位置：%USERPROFILE%\.zcode\cli\config.json 的 mcp.servers.wxread（已登记，原文件备份 config.json.bak-20261231191730）
+  其它 MCP 客户端照抄这段配置即可：
+    {"type":"stdio",
+     "command":"C:\\wxread\\wxread.exe",
+     "args":["--account","<账号>","mcp"],"timeoutMs":60000}
+
+【数据放哪】
+  密钥缓存: %APPDATA%\wxread\accounts\<账号>\keys.json
+  解密缓存: %APPDATA%\wxread\cache\<账号>\<库路径>
+  游标文件: 跟 --out 放一起（<out>.state.json）
+  都不写微信目录。
+
+【文件】
+需求.txt            原始需求
+设计需求文档.md      设计规格（v1.0，含验收结果）
+Cargo.toml          Rust 项目配置
+src\                源码
+  main.rs / cli.rs / account.rs / doctor.rs
+  version.rs                            版本检测 / 兼容判定（M4）
+  key.rs / crypto.rs / db.rs            M1（crypto 含 M3 WAL 合并）
+  read.rs / output.rs                   M2（M4 加结构校验）
+  watch.rs                              M3
+  mcp.rs                                M5（MCP stdio 服务 / 4 个工具）
